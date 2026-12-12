@@ -1,0 +1,10 @@
+menu "Pyxel Tab5 app"
+    choice PYXEL_TAB5_APP
+        prompt "App to run"
+        default PYXEL_TAB5_APP_CUBE_DASH
+        config PYXEL_TAB5_APP_CUBE_DASH
+            bool "CUBE DASH (3D runner, Pyxel Cube)"
+        config PYXEL_TAB5_APP_DEMO
+            bool "First 2D demo"
+    endchoice
+endmenu

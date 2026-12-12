@@ -1,0 +1,14 @@
+# build outputs
+/rust/target/
+/firmware/build/
+/micropython/build/
+**/__pycache__/
+*.pyc
+
+# logs / scratch
+*.log
+/rust/out.wav
+/hosttest/out.wav
+
+# macOS
+.DS_Store

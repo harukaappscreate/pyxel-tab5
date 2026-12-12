@@ -1,0 +1,13 @@
+[workspace]
+members = ["pyxel-core"]
+resolver = "2"
+
+[workspace.package]
+authors = ["Takashi Kitao <takashi.kitao@gmail.com>"]
+edition = "2021"
+license = "MIT"
+version = "3.0.6"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

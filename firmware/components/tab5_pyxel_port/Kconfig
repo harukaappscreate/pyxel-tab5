@@ -1,0 +1,11 @@
+menu "Pyxel on Tab5"
+    config PYXEL_TAB5_LANDSCAPE
+        bool "Landscape (1280x720 logical display, rotated in software)"
+        default y
+    config PYXEL_TAB5_ROTATE_180
+        bool "Rotate the logical display by 180 degrees"
+        default y
+        help
+            On a real Tab5 (P4 v1.3, tested 2026-12-12) the picture is upright
+            with this on. Touch is rotated together with the picture.
+endmenu

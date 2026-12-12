@@ -1,0 +1,940 @@
+# pyxel.cube (Pyxel's 3D API) for MicroPython on M5Stack Tab5.
+#
+# Same classes and methods as desktop Pyxel's pyxel.cube. The renderer and
+# the Vec3/Quat/Mat4 math are Pyxel's Rust core (C module `_pyxelcube`);
+# this file keeps the Node tree, cameras and the Python objects.
+#
+# Not available on Tab5 (raise NotImplementedError): Mesh / Node.from_mesh
+# (GLB models) and motions, Collider physics and on_collide, raycast and
+# overlap queries, text(font=...). Node.outline is accepted and ignored.
+import math as _math
+from array import array as _array
+
+import _pyxelcube as _c
+
+_o = _array("f", [0.0] * 16)  # scratch output for math results
+
+
+def _f16():
+    return _array("f", [0.0] * 16)
+
+
+def _nyi(what):
+    raise NotImplementedError(what + " is not available on Tab5")
+
+
+# ---- Vec3 -------------------------------------------------------------------
+
+class Vec3:
+    def __init__(self, x=0.0, y=0.0, z=0.0):
+        self.x = float(x)
+        self.y = float(y)
+        self.z = float(z)
+
+    def __repr__(self):
+        return "Vec3(%g, %g, %g)" % (self.x, self.y, self.z)
+
+    def __eq__(self, o):
+        return isinstance(o, Vec3) and self.x == o.x and self.y == o.y and self.z == o.z
+
+    def __hash__(self):
+        return hash((self.x, self.y, self.z))
+
+    def __getitem__(self, i):
+        return (self.x, self.y, self.z)[i]
+
+    def __iter__(self):
+        yield self.x
+        yield self.y
+        yield self.z
+
+    def __len__(self):
+        return 3
+
+    def __add__(self, o):
+        return Vec3(self.x + o.x, self.y + o.y, self.z + o.z)
+
+    def __sub__(self, o):
+        return Vec3(self.x - o.x, self.y - o.y, self.z - o.z)
+
+    def __mul__(self, s):
+        return Vec3(self.x * s, self.y * s, self.z * s)
+
+    def __rmul__(self, s):
+        return Vec3(self.x * s, self.y * s, self.z * s)
+
+    def __truediv__(self, s):
+        return Vec3(self.x / s, self.y / s, self.z / s)
+
+    def __neg__(self):
+        return Vec3(-self.x, -self.y, -self.z)
+
+    def dot(self, o):
+        return self.x * o.x + self.y * o.y + self.z * o.z
+
+    def cross(self, o):
+        return Vec3(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x)
+
+    def length(self):
+        return _math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+
+    def length_squared(self):
+        return self.x * self.x + self.y * self.y + self.z * self.z
+
+    def distance_to(self, o):
+        return _m1(42, self, o)
+
+    def distance_squared_to(self, o):
+        dx, dy, dz = self.x - o.x, self.y - o.y, self.z - o.z
+        return dx * dx + dy * dy + dz * dz
+
+    def angle_to(self, o):
+        return _m1(33, self, o)
+
+    def normalize(self):
+        return _v(32, self)
+
+    def clamp_length(self, max_length):
+        return _v(34, self, None, max_length)
+
+    def min(self, o):
+        return Vec3(min(self.x, o.x), min(self.y, o.y), min(self.z, o.z))
+
+    def max(self, o):
+        return Vec3(max(self.x, o.x), max(self.y, o.y), max(self.z, o.z))
+
+    def lerp(self, o, t):
+        return Vec3(self.x + (o.x - self.x) * t, self.y + (o.y - self.y) * t, self.z + (o.z - self.z) * t)
+
+    def slerp(self, o, t):
+        return _v(36, self, o, t)
+
+    def reflect(self, normal):
+        return _v(37, self, normal)
+
+    def project(self, o):
+        return _v(38, self, o)
+
+    def to_local(self, mat):
+        return _v(39, self, mat)
+
+    def to_world(self, mat):
+        return _v(2, mat, self)
+
+    def to_local_dir(self, mat):
+        return _v(40, self, mat)
+
+    def to_world_dir(self, mat):
+        return _v(3, mat, self)
+
+
+def _v(op, a, b=None, s=0.0):
+    _c.math(op, _o, a, b, s)
+    return Vec3(_o[0], _o[1], _o[2])
+
+
+def _m1(op, a, b=None, s=0.0):
+    _c.math(op, _o, a, b, s)
+    return _o[0]
+
+
+Vec3.ZERO = Vec3(0, 0, 0)
+Vec3.ONE = Vec3(1, 1, 1)
+Vec3.RIGHT = Vec3(1, 0, 0)
+Vec3.LEFT = Vec3(-1, 0, 0)
+Vec3.UP = Vec3(0, 1, 0)
+Vec3.DOWN = Vec3(0, -1, 0)
+Vec3.FORWARD = Vec3(0, 0, -1)
+Vec3.BACK = Vec3(0, 0, 1)
+
+
+# ---- Quat -------------------------------------------------------------------
+
+class Quat:
+    def __init__(self, x=0.0, y=0.0, z=0.0, w=1.0):
+        self.x = float(x)
+        self.y = float(y)
+        self.z = float(z)
+        self.w = float(w)
+
+    def __repr__(self):
+        return "Quat(%g, %g, %g, %g)" % (self.x, self.y, self.z, self.w)
+
+    def __eq__(self, o):
+        return isinstance(o, Quat) and self.x == o.x and self.y == o.y and self.z == o.z and self.w == o.w
+
+    def __hash__(self):
+        return hash((self.x, self.y, self.z, self.w))
+
+    def __getitem__(self, i):
+        return (self.x, self.y, self.z, self.w)[i]
+
+    def __iter__(self):
+        yield self.x
+        yield self.y
+        yield self.z
+        yield self.w
+
+    def __len__(self):
+        return 4
+
+    def __mul__(self, o):
+        if isinstance(o, Quat):
+            return _q(50, self, o)
+        return _v(51, self, o)
+
+    def __neg__(self):
+        return Quat(-self.x, -self.y, -self.z, -self.w)
+
+    @staticmethod
+    def from_axis_angle(axis, deg):
+        return _q(52, axis, None, deg)
+
+    @staticmethod
+    def from_euler(euler):
+        return _q(53, euler)
+
+    @staticmethod
+    def from_two_vectors(from_vec, to_vec):
+        return _q(54, from_vec, to_vec)
+
+    @staticmethod
+    def from_matrix(mat):
+        return _q(55, mat)
+
+    @staticmethod
+    def from_direction(forward, up=None):
+        return _q(56, forward, Vec3.UP if up is None else up)
+
+    def conjugate(self):
+        return Quat(-self.x, -self.y, -self.z, self.w)
+
+    def inverse(self):
+        return _q(58, self)
+
+    def normalize(self):
+        return _q(59, self)
+
+    def length(self):
+        return _m1(60, self)
+
+    def length_squared(self):
+        return self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w
+
+    def dot(self, o):
+        return _m1(61, self, o)
+
+    def angle_to(self, o):
+        return _m1(62, self, o)
+
+    def to_matrix(self):
+        return _mat(63, self)
+
+    def to_euler(self):
+        return _v(64, self)
+
+    def to_axis_angle(self):
+        _c.math(65, _o, self)
+        return Vec3(_o[0], _o[1], _o[2]), _o[3]
+
+    def slerp(self, o, t):
+        return _q(66, self, o, t)
+
+
+def _q(op, a, b=None, s=0.0):
+    _c.math(op, _o, a, b, s)
+    return Quat(_o[0], _o[1], _o[2], _o[3])
+
+
+Quat.IDENTITY = Quat()
+
+
+# ---- Mat4 (row-major: m[row, col]) -----------------------------------------
+
+class Mat4:
+    def __init__(self, _m=None):
+        if _m is None:
+            _m = _array("f", (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1))
+        self._m = _m
+
+    def __repr__(self):
+        m = self._m
+        return "Mat4(%s)" % ", ".join("[%s]" % ", ".join("%g" % m[r * 4 + c] for c in range(4)) for r in range(4))
+
+    def __eq__(self, o):
+        return isinstance(o, Mat4) and list(self._m) == list(o._m)
+
+    def __hash__(self):
+        return hash(tuple(self._m))
+
+    def __getitem__(self, key):
+        r, c = key
+        if not (0 <= r < 4 and 0 <= c < 4):
+            raise IndexError("Mat4 index out of range")
+        return self._m[r * 4 + c]
+
+    def __mul__(self, o):
+        if isinstance(o, Mat4):
+            return _mat(1, self, o)
+        return _v(2, self, o)
+
+    @property
+    def pos(self):
+        m = self._m
+        return Vec3(m[3], m[7], m[11])
+
+    @property
+    def rot(self):
+        return _q(12, self)
+
+    @property
+    def scale(self):
+        return _v(13, self)
+
+    @staticmethod
+    def from_translation(pos):
+        return _mat(24, pos)
+
+    @staticmethod
+    def from_euler(euler):
+        return _mat(4, euler)
+
+    @staticmethod
+    def from_quat(rot):
+        return _mat(6, rot)
+
+    @staticmethod
+    def from_scale(scale):
+        return _mat(25, scale)
+
+    @staticmethod
+    def from_axis_angle(axis, deg):
+        return _mat(5, axis, None, deg)
+
+    @staticmethod
+    def compose(pos, rot, scale):
+        return _mat(7, (pos, rot, scale))
+
+    @staticmethod
+    def look_at(eye, target, up=None):
+        return _mat(8, (eye, target, Vec3.UP if up is None else up))
+
+    def translate(self, v):
+        return _mat(14, self, v)
+
+    def rotate(self, axis, deg):
+        return _mat(15, self, axis, deg)
+
+    def rotate_x(self, deg):
+        return _mat(16, self, None, deg)
+
+    def rotate_y(self, deg):
+        return _mat(17, self, None, deg)
+
+    def rotate_z(self, deg):
+        return _mat(18, self, None, deg)
+
+    def scale_by(self, v):
+        return _mat(19, self, v)
+
+    def inverse(self):
+        return _mat(9, self)
+
+    def transpose(self):
+        return _mat(10, self)
+
+    def determinant(self):
+        return _m1(11, self)
+
+    def to_local(self, mat):
+        return _mat(20, self, mat)
+
+    def to_world(self, mat):
+        return _mat(21, self, mat)
+
+    def to_local_dir(self, mat):
+        return _mat(22, self, mat)
+
+    def to_world_dir(self, mat):
+        return _mat(23, self, mat)
+
+
+def _mat(op, a, b=None, s=0.0):
+    out = _f16()
+    _c.math(op, out, a, b, s)
+    return Mat4(out)
+
+
+Mat4.IDENTITY = Mat4()
+
+
+# ---- Camera / Shading -------------------------------------------------------
+
+class Camera:
+    def __init__(self):
+        self.transform = Mat4.IDENTITY
+        self.fov = 60.0
+        self.near = 0.1
+        self.far = 1000.0
+        self.ortho_size = None
+        self.clear_color = None
+
+
+def _colors_list(colors):
+    return [int(c) for c in colors]
+
+
+class Shading:
+    LEVEL_COUNT = 8
+
+    def __init__(self, colors):
+        self._h = _c.shading_new(_colors_list(colors))
+
+    def __del__(self):
+        h = getattr(self, "_h", -1)
+        if h >= 0:
+            _c.shading_free(h)
+            self._h = -1
+
+    @property
+    def direction(self):
+        x, y, z = _c.shading_dir(self._h)
+        return Vec3(x, y, z)
+
+    @direction.setter
+    def direction(self, v):
+        _c.shading_dir(self._h, v)
+
+    def __getitem__(self, key):
+        col, level = key
+        return _c.shading_entry(self._h, col, level)
+
+    def __setitem__(self, key, value):
+        col, level = key
+        _c.shading_entry(self._h, col, level, value)
+
+    def build(self, colors):
+        _c.shading_build(self._h, _colors_list(colors))
+
+
+# ---- Primitive --------------------------------------------------------------
+
+class _PrimArray:
+    """A live view of one Primitive array (like desktop Pyxel's list proxy)."""
+
+    def __init__(self, prim, which):
+        self._p = prim
+        self._w = which
+
+    def _get(self):
+        return _c.prim_array(self._p._h, self._w)
+
+    def __len__(self):
+        return len(self._get())
+
+    def __getitem__(self, i):
+        return self._get()[i]
+
+    def __setitem__(self, i, v):
+        data = self._get()
+        data[i] = v
+        _c.prim_set_array(self._p._h, self._w, data)
+
+    def __iter__(self):
+        return iter(self._get())
+
+    def __repr__(self):
+        return repr(self._get())
+
+    def __eq__(self, o):
+        return self._get() == list(o)
+
+    def append(self, v):
+        data = self._get()
+        data.append(v)
+        _c.prim_set_array(self._p._h, self._w, data)
+
+    def extend(self, vals):
+        data = self._get()
+        data.extend(vals)
+        _c.prim_set_array(self._p._h, self._w, data)
+
+    def clear(self):
+        _c.prim_set_array(self._p._h, self._w, [])
+
+
+class Primitive:
+    MODE_POINTS = 0
+    MODE_LINES = 1
+    MODE_TRIANGLES = 2
+    CULL_NONE = 0
+    CULL_BACK = 1
+    CULL_FRONT = 2
+
+    def __init__(self, mode, positions, indices, normals=(), uvs=(), cull=1, _h=None):
+        if _h is None:
+            _h = _c.prim_new(int(mode), int(cull), list(positions), [int(i) for i in indices],
+                             list(normals), list(uvs))
+        self._h = _h
+
+    def __del__(self):
+        h = getattr(self, "_h", -1)
+        if h >= 0:
+            _c.prim_free(h)
+            self._h = -1
+
+    @property
+    def mode(self):
+        return _c.prim_attr(self._h, 0)
+
+    @mode.setter
+    def mode(self, v):
+        _c.prim_attr(self._h, 0, int(v))
+
+    @property
+    def cull(self):
+        return _c.prim_attr(self._h, 1)
+
+    @cull.setter
+    def cull(self, v):
+        _c.prim_attr(self._h, 1, int(v))
+
+    @property
+    def positions(self):
+        return _PrimArray(self, 0)
+
+    @positions.setter
+    def positions(self, v):
+        _c.prim_set_array(self._h, 0, list(v))
+
+    @property
+    def normals(self):
+        return _PrimArray(self, 1)
+
+    @normals.setter
+    def normals(self, v):
+        _c.prim_set_array(self._h, 1, list(v))
+
+    @property
+    def uvs(self):
+        return _PrimArray(self, 2)
+
+    @uvs.setter
+    def uvs(self, v):
+        _c.prim_set_array(self._h, 2, list(v))
+
+    @property
+    def indices(self):
+        return _PrimArray(self, 3)
+
+    @indices.setter
+    def indices(self, v):
+        _c.prim_set_array(self._h, 3, list(v))
+
+    @staticmethod
+    def plane(width=1.0, height=1.0):
+        return Primitive(0, (), (), _h=_c.prim_factory(0, width, height, 0.0))
+
+    @staticmethod
+    def box(size=None):
+        s = Vec3.ONE if size is None else size
+        return Primitive(0, (), (), _h=_c.prim_factory(1, s.x, s.y, s.z))
+
+    @staticmethod
+    def sphere(radius=0.5):
+        return Primitive(0, (), (), _h=_c.prim_factory(2, radius, 0.0, 0.0))
+
+    @staticmethod
+    def capsule(height=1.0, radius=0.5):
+        return Primitive(0, (), (), _h=_c.prim_factory(3, height, radius, 0.0))
+
+    def compute_normals(self):
+        _c.prim_normals(self._h)
+
+
+# ---- not available on Tab5 --------------------------------------------------
+
+class Mesh:
+    def __init__(self, *a, **k):
+        _nyi("pyxel.cube.Mesh")
+
+    @staticmethod
+    def from_glb(filename, **k):
+        _nyi("Mesh.from_glb")
+
+
+class Motion:
+    def __init__(self, *a, **k):
+        _nyi("pyxel.cube.Motion")
+
+
+class Collider:
+    def __init__(self, *a, **k):
+        _nyi("pyxel.cube.Collider (physics)")
+
+
+# ---- Node -------------------------------------------------------------------
+
+def _col_img(col_img):
+    if col_img is None:
+        return 7, None
+    if isinstance(col_img, int):
+        return col_img, None
+    return 7, col_img  # a pyxel.Image (has _idx)
+
+
+def _axis(m, c, fallback, sign):
+    x, y, z = m[c], m[4 + c], m[8 + c]
+    n = x * x + y * y + z * z
+    if n < 1e-24:
+        return fallback
+    k = sign / _math.sqrt(n)
+    return Vec3(x * k, y * k, z * k)
+
+
+class Node:
+    def __init__(self):
+        self.name = ""
+        self.transform = Mat4.IDENTITY
+        self.active = True
+        self.visible = True
+        self._opacity = 1.0
+        self.outline = None
+        self.camera = None
+        self.shading = None
+        self._collider = None
+        self.tags = set()
+        self._parent = None
+        self._children = []
+        self._destroyed = False
+        self._notified = False
+        self._processed = False
+        self._wm = None
+        self._wt = None
+
+    def __repr__(self):
+        return "Node(%r)" % self.name
+
+    # -- attributes --
+    @property
+    def opacity(self):
+        return self._opacity
+
+    @opacity.setter
+    def opacity(self, v):
+        self._opacity = min(1.0, max(0.0, float(v)))
+
+    @property
+    def collider(self):
+        return self._collider
+
+    @collider.setter
+    def collider(self, v):
+        if v is not None:
+            _nyi("Node.collider (physics)")
+        self._collider = None
+
+    @property
+    def parent(self):
+        return self._parent
+
+    @property
+    def children(self):
+        return tuple(self._children)
+
+    @property
+    def destroyed(self):
+        return self._destroyed
+
+    @property
+    def forward(self):
+        return _axis(self.transform._m, 2, Vec3.FORWARD, -1.0)
+
+    @property
+    def right(self):
+        return _axis(self.transform._m, 0, Vec3.RIGHT, 1.0)
+
+    @property
+    def up(self):
+        return _axis(self.transform._m, 1, Vec3.UP, 1.0)
+
+    @property
+    def effective_camera(self):
+        n = self
+        while n is not None:
+            if n.camera is not None:
+                return n.camera
+            n = n._parent
+        return None
+
+    @property
+    def effective_shading(self):
+        n = self
+        while n is not None:
+            if n.shading is not None:
+                return n.shading
+            n = n._parent
+        return None
+
+    @property
+    def world_transform(self):
+        return Mat4(self._world())
+
+    def _world(self):
+        chain = []
+        n = self
+        while n is not None:
+            chain.append(n.transform)
+            n = n._parent
+        m = chain.pop()._m
+        while chain:
+            t = chain.pop()
+            if t is not Mat4.IDENTITY:
+                out = _f16()
+                _c.math(1, out, m, t)
+                m = out
+        return m
+
+    @staticmethod
+    def from_mesh(mesh):
+        _nyi("Node.from_mesh")
+
+    # -- hierarchy --
+    def _walk(self, out):
+        out.append(self)
+        for c in self._children:
+            c._walk(out)
+        return out
+
+    def find_by_name(self, name):
+        return [n for n in self._walk([]) if n.name == name]
+
+    def find_by_tags(self, tags):
+        tags = set(tags)
+        return [n for n in self._walk([]) if n.tags & tags]
+
+    def add_child(self, node):
+        if self._destroyed or node._destroyed:
+            raise ValueError("add_child requires nodes that are not destroyed")
+        p = self
+        while p is not None:
+            if p is node:
+                raise ValueError("add_child would create a cycle")
+            p = p._parent
+        if node._parent is not None:
+            node._parent._children.remove(node)
+        node._parent = self
+        self._children.append(node)
+
+    def remove_child(self, node):
+        if node._parent is not self:
+            raise ValueError("remove_child requires a direct child")
+        self._children.remove(node)
+        node._parent = None
+
+    def destroy(self):
+        self._destroyed = True
+        for c in self._children:
+            c.destroy()
+
+    def _in_subtree(self, root):
+        n = self
+        while n is not None:
+            if n is root:
+                return True
+            n = n._parent
+        return False
+
+    def _eff(self, attr):
+        n = self
+        while n is not None:
+            if not getattr(n, attr):
+                return False
+            n = n._parent
+        return True
+
+    # -- motion (GLB) --
+    def apply_motion(self, motion, frame, **k):
+        _nyi("Node.apply_motion")
+
+    def play_motion(self, motion, **k):
+        _nyi("Node.play_motion")
+
+    def stop_motion(self):
+        pass
+
+    # -- hooks --
+    def on_update(self):
+        pass
+
+    def on_draw(self):
+        pass
+
+    def on_collide(self, other, contact):
+        pass
+
+    def on_destroy(self):
+        pass
+
+    # -- update / draw --
+    def update(self):
+        for n in self._walk([]):
+            if n._in_subtree(self) and n._eff("active"):
+                n.on_update()
+        dead = []
+        self._collect_dead(dead)
+        for n in dead:
+            if not n._notified:
+                n._notified = True
+                n.on_destroy()
+        for n in dead:
+            if n._parent is not None:
+                n._parent._children.remove(n)
+                n._parent = None
+            n._processed = True
+
+    def _collect_dead(self, out):
+        for c in self._children:
+            c._collect_dead(out)
+        if self._destroyed and not self._processed:
+            out.append(self)
+
+    def draw(self, x, y, w, h, target=None):
+        cam = self.effective_camera
+        if cam is None:
+            raise ValueError("draw requires a camera on this node or an ancestor")
+        if not _c.begin(cam.transform, cam.fov, cam.near, cam.far, cam.ortho_size, cam.clear_color,
+                        int(x), int(y), int(w), int(h), target):
+            raise ValueError("draw cannot be called from inside on_draw")
+        try:
+            nodes = self._walk([])
+            for n in nodes:
+                if not (n._in_subtree(self) and n._eff("visible")):
+                    continue
+                p = n._parent
+                if n is self or p is None or p._wm is None:
+                    n._wm = n._world()
+                elif n.transform is Mat4.IDENTITY:
+                    n._wm = p._wm
+                else:
+                    out = _f16()
+                    _c.math(1, out, p._wm, n.transform)
+                    n._wm = out
+                n._wt = n.transform
+                op = 1.0
+                q = n
+                while q is not None:
+                    op *= q._opacity
+                    q = q._parent
+                sh = n.effective_shading
+                _c.node(op, sh._h if sh is not None else -1)
+                n.on_draw()
+        finally:
+            _c.end()
+            for n in self._walk([]):
+                n._wm = None
+
+    # The world matrix for a draw call (recomputed if on_draw moved the node).
+    def _w(self):
+        if self._wm is None or self._wt is not self.transform:
+            return self._world()
+        return self._wm
+
+    def _wc(self, mat):
+        if mat is Mat4.IDENTITY:
+            return self._w()
+        out = _f16()
+        _c.math(1, out, self._w(), mat)
+        return out
+
+    # -- draw state (reset before each on_draw) --
+    def dither(self, alpha):
+        _c.state(0, alpha)
+
+    def depth_test(self, on):
+        _c.state(1, 1 if on else 0)
+
+    def depth_write(self, on):
+        _c.state(2, 1 if on else 0)
+
+    def depth_offset(self, offset):
+        _c.state(3, offset)
+
+    def decal(self, distance=None):
+        _c.state(4, distance)
+
+    def shaded(self, on):
+        _c.state(5, 1 if on else 0)
+
+    # -- draw commands --
+    def pset(self, pos, col):
+        _c.cmd(0, self._w(), col, None, None, None, pos)
+
+    def line(self, p1, p2, col):
+        _c.cmd(1, self._w(), col, None, None, None, p1, p2)
+
+    def tri(self, p1, p2, p3, col):
+        _c.cmd(2, self._w(), col, None, None, None, p1, p2, p3)
+
+    def trib(self, p1, p2, p3, col):
+        _c.cmd(3, self._w(), col, None, None, None, p1, p2, p3)
+
+    def rect(self, mat, w, h, col):
+        _c.cmd(4, self._wc(mat), col, None, None, None, w, h)
+
+    def rectb(self, mat, w, h, col):
+        _c.cmd(5, self._wc(mat), col, None, None, None, w, h)
+
+    def elli(self, mat, w, h, col):
+        _c.cmd(6, self._wc(mat), col, None, None, None, w, h)
+
+    def ellib(self, mat, w, h, col):
+        _c.cmd(7, self._wc(mat), col, None, None, None, w, h)
+
+    def circ(self, pos, r, col):
+        _c.cmd(8, self._w(), col, None, None, None, pos, r)
+
+    def circb(self, pos, r, col):
+        _c.cmd(9, self._w(), col, None, None, None, pos, r)
+
+    def box(self, mat, size, col_img=7, colkey=None):
+        col, img = _col_img(col_img)
+        _c.cmd(10, self._wc(mat), col, img, colkey, None, size)
+
+    def boxb(self, mat, size, col):
+        _c.cmd(11, self._wc(mat), col, None, None, None, size)
+
+    def sphere(self, pos, r, col_img=7, colkey=None):
+        col, img = _col_img(col_img)
+        _c.cmd(12, self._w(), col, img, colkey, None, pos, r)
+
+    def sphereb(self, pos, r, col):
+        _c.cmd(13, self._w(), col, None, None, None, pos, r)
+
+    def plane(self, mat, img, uvs, w, h, colkey=None):
+        _c.cmd(14, self._wc(mat), 0, img, colkey, None, uvs, w, h)
+
+    def sprite(self, pos, img, uvs, w, h, colkey=None, rotate=0.0):
+        _c.cmd(15, self._w(), 0, img, colkey, None, pos, uvs, w, h, rotate)
+
+    def prim(self, mat, primitive, col_img=7, colkey=None):
+        col, img = _col_img(col_img)
+        _c.prim(self._wc(mat), primitive._h, col, img, colkey)
+
+    def text(self, pos, s, col, font=None):
+        if font is not None:
+            _nyi("text(font=...)")
+        _c.cmd(16, self._w(), col, None, None, str(s), pos)
+
+    # -- spatial queries (physics) --
+    def raycast(self, *a, **k):
+        _nyi("Node.raycast")
+
+    def raycast_all(self, *a, **k):
+        _nyi("Node.raycast_all")
+
+    def overlap_sphere(self, *a, **k):
+        _nyi("Node.overlap_sphere")
+
+    def overlap_box(self, *a, **k):
+        _nyi("Node.overlap_box")

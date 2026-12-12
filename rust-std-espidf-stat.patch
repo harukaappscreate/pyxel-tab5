@@ -1,0 +1,67 @@
+--- /tmp/claude-0/s/921041531885/scratchpad/unix.rs.orig	2026-12-12 05:42:55.976500281 +0000
++++ /home/user/work/rust-esp-nightly/lib/rustlib/src/rust/library/std/src/sys/fs/unix.rs	2026-12-12 05:42:55.993950402 +0000
+@@ -588,13 +588,18 @@
+ 
+     #[cfg(any(
+         all(target_os = "vxworks", vxworks_lt_25_09),
+-        target_os = "espidf",
+         target_os = "vita",
+     ))]
+     pub fn modified(&self) -> io::Result<SystemTime> {
+         SystemTime::new(self.stat.st_mtime as i64, 0)
+     }
+ 
++    // libc >= 0.2.191 describes ESP-IDF's newlib stat with timespec fields.
++    #[cfg(target_os = "espidf")]
++    pub fn modified(&self) -> io::Result<SystemTime> {
++        SystemTime::new(self.stat.st_mtim.tv_sec as i64, self.stat.st_mtim.tv_nsec as i64)
++    }
++
+     #[cfg(any(
+         target_os = "horizon",
+         target_os = "hurd",
+@@ -628,13 +633,18 @@
+ 
+     #[cfg(any(
+         all(target_os = "vxworks", vxworks_lt_25_09),
+-        target_os = "espidf",
+         target_os = "vita",
+     ))]
+     pub fn accessed(&self) -> io::Result<SystemTime> {
+         SystemTime::new(self.stat.st_atime as i64, 0)
+     }
+ 
++    // libc >= 0.2.191 describes ESP-IDF's newlib stat with timespec fields.
++    #[cfg(target_os = "espidf")]
++    pub fn accessed(&self) -> io::Result<SystemTime> {
++        SystemTime::new(self.stat.st_atim.tv_sec as i64, self.stat.st_atim.tv_nsec as i64)
++    }
++
+     #[cfg(any(
+         target_os = "horizon",
+         target_os = "hurd",
+--- /tmp/claude-0/s/921041531885/scratchpad/fs.rs.orig	2026-12-12 05:42:55.978138627 +0000
++++ /home/user/work/rust-esp-nightly/lib/rustlib/src/rust/library/std/src/os/espidf/fs.rs	2026-12-12 05:42:55.994116020 +0000
+@@ -86,19 +86,19 @@
+         self.as_inner().as_inner().st_size as u64
+     }
+     fn st_atime(&self) -> i64 {
+-        self.as_inner().as_inner().st_atime as i64
++        self.as_inner().as_inner().st_atim.tv_sec as i64
+     }
+     fn st_atime_nsec(&self) -> i64 {
+         0
+     }
+     fn st_mtime(&self) -> i64 {
+-        self.as_inner().as_inner().st_mtime as i64
++        self.as_inner().as_inner().st_mtim.tv_sec as i64
+     }
+     fn st_mtime_nsec(&self) -> i64 {
+         0
+     }
+     fn st_ctime(&self) -> i64 {
+-        self.as_inner().as_inner().st_ctime as i64
++        self.as_inner().as_inner().st_ctim.tv_sec as i64
+     }
+     fn st_ctime_nsec(&self) -> i64 {
+         0

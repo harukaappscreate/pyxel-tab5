@@ -1,0 +1,12 @@
+[build]
+target = "riscv32imafc-esp-espidf"
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+# Rust std for ESP-IDF targets the IDF version it is linked with.
+ESP_IDF_VERSION = "v5.5"
+
+[target.riscv32imafc-esp-espidf]
+rustflags = ["--cfg", "espidf_time64"]
