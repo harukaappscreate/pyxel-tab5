@@ -293,6 +293,7 @@ pub(crate) fn reset() {
     SHADINGS.with(|s| s.borrow_mut().clear());
     PRIMS.with(|s| s.borrow_mut().clear());
     RCAMERA.with(|c| *c.borrow_mut() = None);
+    MESHES.with(|s| s.borrow_mut().clear());
 }
 
 fn add_handle<T>(v: &mut Vec<Option<T>>, item: T) -> i32 {
@@ -849,4 +850,206 @@ pub extern "C" fn pyxel_c_cube_prim_set_array(h: i32, which: i32, data: *const f
         p.mark_collision_geometry_changed();
     }
     true
+}
+
+// ---- Mesh (GLB) and Motion ----
+//
+// Mesh.from_glb reads the file with pyxel-core's GLB importer and keeps the
+// RcMesh here under a handle. Python builds its own Node tree from the parts
+// (Node.from_mesh): each part's primitive gets a Primitive handle (the same
+// Rc, no copy) and each texture an image handle. Motions stay in Rust; Python
+// asks for the sampled part transforms of a frame.
+
+use pyxel::cube::{Mesh, RcMesh};
+
+thread_local! {
+    static MESHES: RefCell<Vec<Option<RcMesh>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn mesh_of(h: i32) -> Option<RcMesh> {
+    if h < 0 {
+        return None;
+    }
+    MESHES.with(|s| s.borrow().get(h as usize).cloned().flatten())
+}
+
+fn write_mat(out: *mut f32, m: &Mat4) {
+    for r in 0..4 {
+        for c in 0..4 {
+            unsafe { *out.add(r * 4 + c) = m.data[r][c] };
+        }
+    }
+}
+
+fn write_str(buf: *mut u8, cap: u32, s: &str) -> i32 {
+    let b = s.as_bytes();
+    if !buf.is_null() {
+        let n = b.len().min(cap as usize);
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), buf, n) };
+    }
+    b.len() as i32
+}
+
+/// Mesh.from_glb(path, colkey (<0 none), fps): a mesh handle, or -1 and an error text.
+#[no_mangle]
+pub extern "C" fn pyxel_c_cube_mesh_load(path: *const c_char, colkey: i32, fps: f32) -> i32 {
+    let ck = if colkey >= 0 { Some(colkey) } else { None };
+    match Mesh::from_glb(cstr(path), ck, fps) {
+        Ok(m) => MESHES.with(|v| add_handle(&mut v.borrow_mut(), m)),
+        Err(e) => {
+            crate::set_last_error(&e);
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn pyxel_c_cube_mesh_free(h: i32) {
+    if h >= 0 {
+        MESHES.with(|v| {
+            if let Some(slot) = v.borrow_mut().get_mut(h as usize) {
+                *slot = None;
+            }
+        });
+    }
+}
+
+/// which 0: number of parts, 1: number of motions. -1 for a bad handle.
+#[no_mangle]
+pub extern "C" fn pyxel_c_cube_mesh_count(h: i32, which: i32) -> i32 {
+    let Some(m) = mesh_of(h) else { return -1 };
+    let m = m.borrow();
+    if which == 0 {
+        m.primitives.len() as i32
+    } else {
+        m.motions.len() as i32
+    }
+}
+
+/// Part i: local transform (16 floats) into mat, parent index into parent.
+/// Returns a new Primitive handle for the part's primitive, -1 for a pure
+/// group (no primitive), or -2 for a bad handle/index.
+#[no_mangle]
+pub extern "C" fn pyxel_c_cube_mesh_part(h: i32, i: i32, mat: *mut f32, parent: *mut i32) -> i32 {
+    let Some(m) = mesh_of(h) else { return -2 };
+    let m = m.borrow();
+    if i < 0 || i as usize >= m.primitives.len() {
+        return -2;
+    }
+    let i = i as usize;
+    if !mat.is_null() {
+        write_mat(mat, &m.transforms[i].borrow());
+    }
+    if !parent.is_null() {
+        unsafe { *parent = m.parents[i] };
+    }
+    match &m.primitives[i] {
+        Some(p) => PRIMS.with(|v| add_handle(&mut v.borrow_mut(), p.clone())),
+        None => -1,
+    }
+}
+
+/// Material of part i (i < 0: the mesh's own col_img/colkey): flat color into
+/// col, image handle (or -1) into img, colkey (or -1) into colkey. A part
+/// without its own material writes i32::MIN into col (it uses the mesh's).
+#[no_mangle]
+pub extern "C" fn pyxel_c_cube_mesh_material(h: i32, i: i32, col: *mut i32, img: *mut i32, colkey: *mut i32) -> bool {
+    let Some(m) = mesh_of(h) else { return false };
+    let m = m.borrow();
+    let (ci, ck) = if i < 0 {
+        (m.col_img.clone(), m.colkey)
+    } else if (i as usize) < m.primitives.len() {
+        if !matches!(m.material_indices.get(i as usize), Some(Some(_))) {
+            unsafe { *col = i32::MIN };
+            return true;
+        }
+        let mat = m.material_for_part(i as usize);
+        (mat.col_img, mat.colkey)
+    } else {
+        return false;
+    };
+    let (flat, image) = ci.as_flat_and_image();
+    unsafe {
+        *col = flat;
+        *img = image.map_or(-1, crate::find_or_add_image);
+        *colkey = ck.unwrap_or(-1);
+    }
+    true
+}
+
+/// kind 0: name of part i, 1: name of motion i. Copies up to cap bytes into
+/// buf; returns the full length in bytes, or -1.
+#[no_mangle]
+pub extern "C" fn pyxel_c_cube_mesh_str(h: i32, kind: i32, i: i32, buf: *mut u8, cap: u32) -> i32 {
+    let Some(m) = mesh_of(h) else { return -1 };
+    let m = m.borrow();
+    if i < 0 {
+        return -1;
+    }
+    let i = i as usize;
+    if kind == 0 {
+        match m.names.get(i) {
+            Some(s) => write_str(buf, cap, s),
+            None if i < m.primitives.len() => 0,
+            None => -1,
+        }
+    } else {
+        match m.motions.get(i) {
+            Some(mo) => write_str(buf, cap, &mo.borrow().name),
+            None => -1,
+        }
+    }
+}
+
+/// Motion i: which 0 length (frames), 1 resolve_frame(frame, looping). NaN if invalid.
+#[no_mangle]
+pub extern "C" fn pyxel_c_cube_motion_value(h: i32, i: i32, which: i32, frame: f32, looping: bool) -> f32 {
+    let Some(m) = mesh_of(h) else { return f32::NAN };
+    let m = m.borrow();
+    let Some(mo) = (i >= 0).then(|| m.motions.get(i as usize)).flatten() else { return f32::NAN };
+    let mo = mo.borrow();
+    if which == 0 {
+        mo.length
+    } else {
+        mo.resolve_frame(frame, looping)
+    }
+}
+
+/// Motion i sampled at frame: (part index, 16 floats) pairs in part order into
+/// idx/mats (at most cap pairs). i < 0: the rest pose of every animated part
+/// over all motions (as Node.from_mesh/play_motion use). Returns the count, or -1.
+#[no_mangle]
+pub extern "C" fn pyxel_c_cube_motion_sample(
+    h: i32, i: i32, frame: f32, looping: bool, idx: *mut i32, mats: *mut f32, cap: u32,
+) -> i32 {
+    let Some(m) = mesh_of(h) else { return -1 };
+    let m = m.borrow();
+    let pairs: Vec<(usize, Mat4)> = if i < 0 {
+        let mut rest: Vec<Option<Mat4>> = vec![None; m.primitives.len()];
+        for mo in &m.motions {
+            for (k, t) in mo.borrow().animated_rest_pose() {
+                if let Some(r) = rest.get_mut(k) {
+                    *r = Some(t);
+                }
+            }
+        }
+        rest.into_iter().enumerate().filter_map(|(k, t)| t.map(|t| (k, t))).collect()
+    } else {
+        match m.motions.get(i as usize) {
+            Some(mo) => mo.borrow().sample(frame, looping),
+            None => return -1,
+        }
+    };
+    let n = pairs.len().min(cap as usize);
+    for (k, (part, t)) in pairs.iter().take(n).enumerate() {
+        unsafe {
+            if !idx.is_null() {
+                *idx.add(k) = *part as i32;
+            }
+        }
+        if !mats.is_null() {
+            write_mat(unsafe { mats.add(k * 16) }, t);
+        }
+    }
+    pairs.len() as i32
 }

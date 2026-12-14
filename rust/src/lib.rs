@@ -529,6 +529,20 @@ pub(crate) fn get_image(idx: u32) -> Option<pyxel::RcImage> {
     EXTRA_IMAGES.with(|e| e.borrow().get((idx - EXTRA_IMAGE_BASE) as usize).cloned().flatten())
 }
 
+/// The handle of `img` if it is already registered (same Rc), else a new one.
+/// GLB textures shared by several parts get one handle.
+pub(crate) fn find_or_add_image(img: pyxel::RcImage) -> i32 {
+    let found = EXTRA_IMAGES.with(|e| {
+        e.borrow()
+            .iter()
+            .position(|x| x.as_ref().is_some_and(|x| std::rc::Rc::ptr_eq(x, &img)))
+    });
+    match found {
+        Some(i) => (i as u32 + EXTRA_IMAGE_BASE) as i32,
+        None => add_image(img),
+    }
+}
+
 fn add_image(img: pyxel::RcImage) -> i32 {
     EXTRA_IMAGES.with(|e| {
         let mut e = e.borrow_mut();

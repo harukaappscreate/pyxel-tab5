@@ -29,6 +29,7 @@ ESP32-P4 向けにビルドし、画面・タッチ・音の部分だけを Tab5
 | MicroPython から `import pyxel` | ✅ `micropython/`（PC 上の MicroPython で確認、**実機で確認済み**） |
 | microSD のゲームを一覧から選んで起動するランチャー | ✅ `dist/pyxel_tab5_micropython_full.bin`（実機で確認済み） |
 | MicroPython のゲームから 3D（`pyxel.cube`） | ✅ 同上（PC 上でデスクトップ版と画素一致を確認、**実機で確認済み**） |
+| GLB の模型と部品アニメ（`Mesh.from_glb` / `Node.from_mesh` / `play_motion`） | ✅ 同上（PC 上でデスクトップ版と画素一致を確認、**実機で確認済み**） |
 
 ## 構成
 
@@ -45,6 +46,7 @@ firmware/          ESP-IDF プロジェクト
 hosttest/          PC で同じコードを動かす確認用
 dist/              書き込み用 .bin
 micropython/       MicroPython + Pyxel + microSD ランチャー（ESP-IDF の外部プロジェクト）
+tools/mac/         Mac でのビルドと書き込み（setup / build / flash）
 pyxel-core-tab5.patch        本家 pyxel-core への差分（382 行追加・7 行変更）
 rust-std-espidf-stat.patch   Rust nightly の std を直した 5 か所
 ```
@@ -113,6 +115,8 @@ esptool --chip esp32p4 --port /dev/cu.usbmodemXXXX --baud 460800 \
 /games/<名前>/main.py        games フォルダの下も探します
 /touch_paint.py              1 ファイルのゲームは直下に .py で置いてもよい
 /cube_dodge/main.py          pyxel.cube を使った 3D のサンプル
+/glb_gallery/main.py         GLB の模型と部品アニメのサンプル（models/ に .glb が 4 つ。
+                             hakobench の例から作った模型、MIT）
 ```
 
 サンプル: `micropython/sd_games/` の中身をそのまま microSD の直下へコピー
@@ -163,7 +167,7 @@ Python で書いたゲームの処理は PC より遅くなります（描画は
 ### 3D（pyxel.cube）
 
 デスクトップ版 Pyxel 3.0.6 の `pyxel.cube` と同じ書き方で使えます
-（`from pyxel.cube import Camera, Mat4, Node, Primitive, Quat, Shading, Vec3`）。
+（`from pyxel.cube import Camera, Mat4, Mesh, Motion, Node, Primitive, Quat, Shading, Vec3`）。
 
 - 使える: Vec3 / Quat / Mat4（全メソッド）, Camera（fov, near, far, ortho_size, clear_color）,
   Shading（direction, [col, level], build）, Primitive（コンストラクタ, plane/box/sphere/capsule,
@@ -171,13 +175,23 @@ Python で書いたゲームの処理は PC より遅くなります（描画は
   camera/shading の継承, find_by_name/tags, destroy と on_destroy, update, draw(x, y, w, h, target)）,
   描画（pset, line, tri, trib, rect, rectb, circ, circb, elli, ellib, box, boxb, sphere, sphereb,
   plane, sprite, prim, text）と状態（dither, depth_test, depth_write, depth_offset, decal, shaded）。
-- 使えない（NotImplementedError）: Mesh / Node.from_mesh（GLB）, Motion, Collider（物理）と on_collide,
-  raycast / overlap_*, text の font。`outline` は受け付けますが描きません。
+- GLB: Mesh.from_glb（colkey, fps）, Mesh（primitives, transforms, parents, names, col_img, colkey,
+  motions, descendants。手で Mesh(...) を作ることもできます）, Node.from_mesh, Motion（name, length）,
+  Node.apply_motion / play_motion（loop, speed, start_frame）/ stop_motion。
+- 使えない（NotImplementedError）: Collider（物理）と on_collide, raycast / overlap_*, text の font。
+  `outline` は受け付けますが描きません。
 - しくみ: Node の木・カメラは Python（`modules/pyxel/cube.py`）、描画と行列などの計算は Pyxel の
   Rust コア（`rust/src/cube.rs`）をそのまま使います（C 側は `usermod/pyxel/modcube.c` の `_pyxelcube`）。
   そのため絵はデスクトップ版と同じになります。PC 上の MicroPython でデスクトップ版の例
   c01_hello_cube / c02_basic_shapes / c03_custom_shapes と、機能をひと通り使うテストを動かし、
-  画面の全画素と計算結果がデスクトップ版と一致することを確認しました。
+  画面の全画素と計算結果がデスクトップ版と一致することを確認しました。GLB も、hakobench の模型
+  4 つとデスクトップ版の例の gazelle.glb で、部品アニメ（ループ・逆再生・1 回だけ）とテクスチャを含む
+  画面の全画素と、部品の名前・親・モーションの長さ・姿勢がデスクトップ版と一致することを確認しました。
+  実機でも glb_gallery の表示と、模型・モーション・陰影の切り替えを確認しました。
+- GLB の注意: 読めるのは .glb だけです（外部の .bin を使う .gltf は不可）。ファイルが無いときは
+  デスクトップ版の ValueError ではなく OSError になります（ほかの読み込みと同じ）。読み込みは
+  ゲームの最初に 1 回だけにしてください（MicroPython では読み込んだ模型が解放されないため）。
+  テクスチャは 256×256 以下、三角形は数千までを目安にしてください。
 - 注意: MicroPython の `math` には `hypot` などがありません（c03 は `math.hypot` だけ書き換えが必要）。
   Python の処理が多いと遅くなるので、ノードの数は数十個までを目安にしてください。
 
@@ -192,6 +206,20 @@ cd micropython && ./build.sh     # → dist/pyxel_tab5_micropython_full.bin
 - TinyUSB は使わず、REPL は Tab5 の USB-C（チップ内蔵の USB-Serial/JTAG）に出します。
   このため esptool での書き込みも今まで通りできます。
 - 内蔵フラッシュ: アプリ 7 MB（0x10000〜）、残り 9 MB（0x700000〜）が MicroPython のファイルシステム。
+
+### Mac でのビルドと書き込み（Apple Silicon）
+
+```sh
+bash tools/mac/setup_mac_build.sh   # 1 回だけ。ESP-IDF v5.5.2・Rust（esp-nightly）・MicroPython・mdns（約 3 GB）
+bash tools/mac/build_mac.sh         # MicroPython 版をビルド（full で単体版、both で両方）
+bash tools/mac/flash_mac.sh         # Tab5 を USB-C でつないで書き込み（before で前のファームに戻す）
+```
+
+- ESP-IDF は `~/esp/esp-idf`（道具は `~/.espressif`）、パッチを当てた Rust は `~/esp/rust-esp-nightly`
+  （`esp-nightly` として登録）に入ります。
+- MicroPython と mdns は、このリポジトリと同じ階層（`../micropython`、`../mp_components/espressif__mdns`）に置きます。
+- 最初のビルドの前に、今の `dist/` を `../tab5_dist_before/` に写します。
+- MicroPython 版のビルドと書き込みを Mac で確認しました。単体版（full）は Mac ではまだ試していません。
 
 ### PC での確認（hosttest/mp）
 

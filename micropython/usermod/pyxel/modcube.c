@@ -44,6 +44,15 @@ int32_t pyxel_c_image_new(uint32_t w, uint32_t h);
 int32_t pyxel_c_image_from_file(const char *path, bool incl_colors);
 void pyxel_c_image_free(uint32_t idx);
 bool pyxel_c_image_size(uint32_t idx, uint32_t *w, uint32_t *h);
+int32_t pyxel_c_cube_mesh_load(const char *path, int32_t colkey, float fps);
+void pyxel_c_cube_mesh_free(int32_t h);
+int32_t pyxel_c_cube_mesh_count(int32_t h, int32_t which);
+int32_t pyxel_c_cube_mesh_part(int32_t h, int32_t i, float *mat, int32_t *parent);
+bool pyxel_c_cube_mesh_material(int32_t h, int32_t i, int32_t *col, int32_t *img, int32_t *colkey);
+int32_t pyxel_c_cube_mesh_str(int32_t h, int32_t kind, int32_t i, char *buf, uint32_t cap);
+float pyxel_c_cube_motion_value(int32_t h, int32_t i, int32_t which, float frame, bool looping);
+int32_t pyxel_c_cube_motion_sample(int32_t h, int32_t i, float frame, bool looping, int32_t *idx, float *mats,
+                                   uint32_t cap);
 
 // ---- float marshalling -----------------------------------------------------
 
@@ -456,6 +465,115 @@ static mp_obj_t c_image_size(mp_obj_t h) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(c_image_size_obj, c_image_size);
 
+// ---- Mesh (GLB) / Motion --------------------------------------------------
+
+static mp_obj_t none_if_neg(int32_t v) {
+    return v < 0 ? mp_const_none : MP_OBJ_NEW_SMALL_INT(v);
+}
+
+// mesh_load(bridge_path, colkey(None), fps) -> handle (path already mapped by cube.py)
+static mp_obj_t c_mesh_load(mp_obj_t path, mp_obj_t colkey, mp_obj_t fps) {
+    int32_t r = pyxel_c_cube_mesh_load(pyxel_bridge_path(path), opt_int(colkey), (float)mp_obj_get_float(fps));
+    if (r < 0) {
+        raise_last("GLB load failed");
+    }
+    return MP_OBJ_NEW_SMALL_INT(r);
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(c_mesh_load_obj, c_mesh_load);
+
+static mp_obj_t c_mesh_free(mp_obj_t h) {
+    pyxel_c_cube_mesh_free(mp_obj_get_int(h));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(c_mesh_free_obj, c_mesh_free);
+
+// mesh_count(h, which) -> parts (0) / motions (1)
+static mp_obj_t c_mesh_count(mp_obj_t h, mp_obj_t which) {
+    int32_t n = pyxel_c_cube_mesh_count(mp_obj_get_int(h), mp_obj_get_int(which));
+    if (n < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid mesh"));
+    }
+    return MP_OBJ_NEW_SMALL_INT(n);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(c_mesh_count_obj, c_mesh_count);
+
+// mesh_part(h, i, out_mat) -> (primitive handle or None, parent)
+static mp_obj_t c_mesh_part(mp_obj_t h, mp_obj_t i, mp_obj_t out) {
+    int32_t parent = -1;
+    int32_t p = pyxel_c_cube_mesh_part(mp_obj_get_int(h), mp_obj_get_int(i), out_buf(out, 16), &parent);
+    if (p < -1) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid mesh part"));
+    }
+    mp_obj_t t[2] = {none_if_neg(p), MP_OBJ_NEW_SMALL_INT(parent)};
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(c_mesh_part_obj, c_mesh_part);
+
+// mesh_material(h, i) -> (col, image handle or None, colkey or None); i < 0: the mesh's own.
+// None for a part without its own material (it uses the mesh's).
+static mp_obj_t c_mesh_material(mp_obj_t h, mp_obj_t i) {
+    int32_t col = 7, img = -1, ck = -1;
+    if (!pyxel_c_cube_mesh_material(mp_obj_get_int(h), mp_obj_get_int(i), &col, &img, &ck)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid mesh part"));
+    }
+    if (col == INT32_MIN) {
+        return mp_const_none;
+    }
+    mp_obj_t t[3] = {MP_OBJ_NEW_SMALL_INT(col), none_if_neg(img), none_if_neg(ck)};
+    return mp_obj_new_tuple(3, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(c_mesh_material_obj, c_mesh_material);
+
+// mesh_str(h, kind, i) -> part name (0) / motion name (1)
+static mp_obj_t c_mesh_str(mp_obj_t h, mp_obj_t kind, mp_obj_t i) {
+    int32_t hh = mp_obj_get_int(h), k = mp_obj_get_int(kind), ii = mp_obj_get_int(i);
+    int32_t n = pyxel_c_cube_mesh_str(hh, k, ii, NULL, 0);
+    if (n < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid mesh index"));
+    }
+    vstr_t v;
+    vstr_init_len(&v, n);
+    pyxel_c_cube_mesh_str(hh, k, ii, v.buf, n);
+    return mp_obj_new_str_from_vstr(&v);
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(c_mesh_str_obj, c_mesh_str);
+
+// motion_value(h, i, which, frame, loop) -> length (0) / resolved frame (1)
+static mp_obj_t c_motion_value(size_t n_args, const mp_obj_t *a) {
+    (void)n_args;
+    float v = pyxel_c_cube_motion_value(mp_obj_get_int(a[0]), mp_obj_get_int(a[1]), mp_obj_get_int(a[2]),
+                                        (float)mp_obj_get_float(a[3]), mp_obj_is_true(a[4]));
+    if (v != v) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid motion"));
+    }
+    return mp_obj_new_float(v);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(c_motion_value_obj, 5, 5, c_motion_value);
+
+// motion_sample(h, i, frame, loop, out_idx array('i'), out_mats array('f')) -> count
+// i < 0: the rest pose of the animated parts. The outputs hold up to
+// len(out_idx) pairs; the count may be larger (then only that many are written).
+static mp_obj_t c_motion_sample(size_t n_args, const mp_obj_t *a) {
+    (void)n_args;
+    mp_buffer_info_t bi, bm;
+    mp_get_buffer_raise(a[4], &bi, MP_BUFFER_WRITE);
+    mp_get_buffer_raise(a[5], &bm, MP_BUFFER_WRITE);
+    if ((bi.typecode != 'i' && bi.typecode != 'l') || bm.typecode != 'f') {
+        mp_raise_TypeError(MP_ERROR_TEXT("expected array('i') and array('f')"));
+    }
+    uint32_t cap = bi.len / sizeof(int32_t);
+    if (bm.len / (16 * sizeof(float)) < cap) {
+        cap = bm.len / (16 * sizeof(float));
+    }
+    int32_t n = pyxel_c_cube_motion_sample(mp_obj_get_int(a[0]), mp_obj_get_int(a[1]), (float)mp_obj_get_float(a[2]),
+                                           mp_obj_is_true(a[3]), (int32_t *)bi.buf, (float *)bm.buf, cap);
+    if (n < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid motion"));
+    }
+    return MP_OBJ_NEW_SMALL_INT(n);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(c_motion_sample_obj, 6, 6, c_motion_sample);
+
 static const mp_rom_map_elem_t cube_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__pyxelcube)},
     {MP_ROM_QSTR(MP_QSTR_math), MP_ROM_PTR(&c_math_obj)},
@@ -481,6 +599,14 @@ static const mp_rom_map_elem_t cube_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_image_from_file), MP_ROM_PTR(&c_image_from_file_obj)},
     {MP_ROM_QSTR(MP_QSTR_image_free), MP_ROM_PTR(&c_image_free_obj)},
     {MP_ROM_QSTR(MP_QSTR_image_size), MP_ROM_PTR(&c_image_size_obj)},
+    {MP_ROM_QSTR(MP_QSTR_mesh_load), MP_ROM_PTR(&c_mesh_load_obj)},
+    {MP_ROM_QSTR(MP_QSTR_mesh_free), MP_ROM_PTR(&c_mesh_free_obj)},
+    {MP_ROM_QSTR(MP_QSTR_mesh_count), MP_ROM_PTR(&c_mesh_count_obj)},
+    {MP_ROM_QSTR(MP_QSTR_mesh_part), MP_ROM_PTR(&c_mesh_part_obj)},
+    {MP_ROM_QSTR(MP_QSTR_mesh_material), MP_ROM_PTR(&c_mesh_material_obj)},
+    {MP_ROM_QSTR(MP_QSTR_mesh_str), MP_ROM_PTR(&c_mesh_str_obj)},
+    {MP_ROM_QSTR(MP_QSTR_motion_value), MP_ROM_PTR(&c_motion_value_obj)},
+    {MP_ROM_QSTR(MP_QSTR_motion_sample), MP_ROM_PTR(&c_motion_sample_obj)},
 };
 static MP_DEFINE_CONST_DICT(cube_globals, cube_globals_table);
 

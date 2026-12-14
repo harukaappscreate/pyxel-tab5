@@ -4,9 +4,12 @@
 # the Vec3/Quat/Mat4 math are Pyxel's Rust core (C module `_pyxelcube`);
 # this file keeps the Node tree, cameras and the Python objects.
 #
-# Not available on Tab5 (raise NotImplementedError): Mesh / Node.from_mesh
-# (GLB models) and motions, Collider physics and on_collide, raycast and
-# overlap queries, text(font=...). Node.outline is accepted and ignored.
+# GLB models: Mesh.from_glb reads the file with the Rust core; Node.from_mesh
+# builds the part nodes here, and motions are sampled by the Rust core.
+#
+# Not available on Tab5 (raise NotImplementedError): Collider physics and
+# on_collide, raycast and overlap queries, text(font=...). Node.outline is
+# accepted and ignored.
 import math as _math
 from array import array as _array
 
@@ -552,25 +555,147 @@ class Primitive:
         _c.prim_normals(self._h)
 
 
-# ---- not available on Tab5 --------------------------------------------------
+# ---- Mesh (GLB) and Motion ----------------------------------------------------
+
+def _image(h):
+    import pyxel
+
+    img = pyxel.Image(0, _idx=h)
+    img.width, img.height = _c.image_size(h)
+    return img
+
 
 class Mesh:
-    def __init__(self, *a, **k):
-        _nyi("pyxel.cube.Mesh")
+    def __init__(self, primitives=(), transforms=(), parents=(), names=None, col_img=7, colkey=None):
+        self.primitives = list(primitives)
+        self.transforms = list(transforms)
+        self.parents = list(parents)
+        self.names = [""] * len(self.primitives) if names is None else list(names)
+        self.col_img = col_img
+        self.colkey = colkey
+        self._h = -1  # Rust mesh (GLB) for motions
+        self._mats = None  # per part: (col_img, colkey), or None for the mesh's own
+        self._motions = ()
+
+    @property
+    def motions(self):
+        return list(self._motions)
 
     @staticmethod
-    def from_glb(filename, **k):
-        _nyi("Mesh.from_glb")
+    def from_glb(filename, colkey=None, fps=30.0):
+        import pyxel
+
+        h = _c.mesh_load("/mp" + pyxel._checked(filename), colkey, float(fps))
+        n = _c.mesh_count(h, 0)
+        imgs = {}
+
+        def col_img(col, img):
+            if img is None:
+                return col
+            if img not in imgs:
+                imgs[img] = _image(img)
+            return imgs[img]
+
+        m = Mesh()
+        m._h = h
+        m._mats = []
+        for i in range(n):
+            out = _f16()
+            ph, parent = _c.mesh_part(h, i, out)
+            m.primitives.append(None if ph is None else Primitive(0, (), (), _h=ph))
+            m.transforms.append(Mat4(out))
+            m.parents.append(parent)
+            m.names.append(_c.mesh_str(h, 0, i))
+            mat = _c.mesh_material(h, i)
+            m._mats.append(None if mat is None else (col_img(mat[0], mat[1]), mat[2]))
+        col, img, m.colkey = _c.mesh_material(h, -1)
+        m.col_img = col_img(col, img)
+        m._motions = tuple(Motion(_src=m, _i=k) for k in range(_c.mesh_count(h, 1)))
+        # Sample buffers: at most one transform per part.
+        m._ib = _array("i", [0] * max(1, n))
+        m._mb = _array("f", [0.0] * (16 * max(1, n)))
+        return m
+
+    def descendants(self, i):
+        n = len(self.parents)
+        if i < 0 or i >= n:
+            return []
+        sub = [False] * n
+        sub[i] = True
+        out = []
+        for j in range(i + 1, n):
+            p = self.parents[j]
+            if p >= 0 and sub[p]:
+                sub[j] = True
+                out.append(j)
+        return out
+
+    def _validate(self):
+        n = len(self.primitives)
+        nm = len(self._mats) if self._mats is not None else 0
+        if len(self.transforms) != n or len(self.parents) != n or (self.names and len(self.names) != n) or (nm and nm != n):
+            raise ValueError(
+                "Mesh parallel arrays length mismatch: primitives=%d, transforms=%d, parents=%d, names=%d, material_indices=%d"
+                % (n, len(self.transforms), len(self.parents), len(self.names), nm)
+            )
+        for i, p in enumerate(self.parents):
+            if p < -1:
+                raise ValueError("Mesh.parents[%d] = %d < -1" % (i, p))
+            if p >= i:
+                raise ValueError("Mesh.parents[%d] = %d violates topological order (must be < %d)" % (i, p, i))
+
+    # (index, Mat4) pairs of motion k at frame; k < 0: the rest pose of animated parts.
+    def _sample(self, k, frame, loop):
+        n = _c.motion_sample(self._h, k, frame, loop, self._ib, self._mb)
+        mb = self._mb
+        return [(self._ib[j], Mat4(mb[j * 16 : j * 16 + 16])) for j in range(min(n, len(self._ib)))]
 
 
 class Motion:
-    def __init__(self, *a, **k):
-        _nyi("pyxel.cube.Motion")
+    def __init__(self, _src=None, _i=0):
+        if _src is None:
+            raise TypeError("Motion is created by Mesh.from_glb")
+        self._mesh = _src
+        self._i = _i
+        self._name = _c.mesh_str(_src._h, 1, _i)
+        self._length = _c.motion_value(_src._h, _i, 0, 0.0, True)
+
+    def __repr__(self):
+        return "Motion(%r)" % self._name
+
+    @property
+    def name(self):
+        return self._name
+
+    @property
+    def length(self):
+        return self._length
+
+    def _resolve(self, frame, loop):
+        return _c.motion_value(self._mesh._h, self._i, 1, frame, loop)
+
+
+class _MeshInstance:
+    def __init__(self, mesh):
+        self.mesh = mesh
+        self.rest = dict(mesh._sample(-1, 0.0, True)) if mesh._h >= 0 else {}
+
+
+def _finite(x):
+    return x == x and x not in (_INF, -_INF)
+
+
+_INF = float("inf")
 
 
 class Collider:
     def __init__(self, *a, **k):
         _nyi("pyxel.cube.Collider (physics)")
+
+
+def _finished(p):
+    length = p[0]._length
+    return not p[2] and (length <= 0.0 or (p[3] >= 0.0 and p[1] >= length) or (p[3] < 0.0 and p[1] <= 0.0))
 
 
 # ---- Node -------------------------------------------------------------------
@@ -593,6 +718,13 @@ def _axis(m, c, fallback, sign):
 
 
 class Node:
+    # From Node.from_mesh: the mesh instance, part index, attached primitive
+    # (primitive, col_img, colkey) and motion player [motion, frame, loop, speed].
+    _mi = None
+    _pi = -1
+    _dp = None
+    _player = None
+
     def __init__(self):
         self.name = ""
         self.transform = Mat4.IDENTITY
@@ -697,7 +829,34 @@ class Node:
 
     @staticmethod
     def from_mesh(mesh):
-        _nyi("Node.from_mesh")
+        mesh._validate()
+        inst = _MeshInstance(mesh)
+        mats = mesh._mats
+        nodes = []
+        for i in range(len(mesh.primitives)):
+            n = Node()
+            n.name = mesh.names[i] if mesh.names else ""
+            n.transform = mesh.transforms[i]
+            n._mi = inst
+            n._pi = i
+            prim = mesh.primitives[i]
+            if prim is not None:
+                mat = mats[i] if mats is not None and i < len(mats) else None
+                if mat is None:
+                    mat = (mesh.col_img, mesh.colkey)
+                n._dp = (prim, mat[0], mat[1])
+            nodes.append(n)
+        root = Node()
+        root._mi = inst
+        roots = []
+        for i, p in enumerate(mesh.parents):
+            if p == -1:
+                roots.append(nodes[i])
+            else:
+                nodes[p].add_child(nodes[i])
+        for n in roots:
+            root.add_child(n)
+        return root
 
     # -- hierarchy --
     def _walk(self, out):
@@ -754,14 +913,78 @@ class Node:
         return True
 
     # -- motion (GLB) --
-    def apply_motion(self, motion, frame, **k):
-        _nyi("Node.apply_motion")
+    def _motion_inst(self, motion):
+        inst = self._mi
+        if inst is None:
+            raise ValueError("Node motion methods require a tree created by Node.from_mesh")
+        if not isinstance(motion, Motion) or motion._mesh is not inst.mesh:
+            raise ValueError("motion must come from the same Mesh as the Node.from_mesh tree")
+        return inst
 
-    def play_motion(self, motion, **k):
-        _nyi("Node.play_motion")
+    def _parts(self, inst):
+        by = {}
+        for n in self._walk([]):
+            if n._mi is inst and n._pi >= 0:
+                if n._pi in by:
+                    by[n._pi].append(n)
+                else:
+                    by[n._pi] = [n]
+        return by
+
+    def _apply_motion(self, inst, motion, frame, loop):
+        pairs = inst.mesh._sample(motion._i, frame, loop)
+        if pairs:
+            by = self._parts(inst)
+            for i, m in pairs:
+                for n in by.get(i, ()):
+                    n.transform = m
+
+    def apply_motion(self, motion, frame, loop=True):
+        inst = self._motion_inst(motion)
+        self._apply_motion(inst, motion, float(frame), bool(loop))
+
+    def play_motion(self, motion, loop=True, speed=1.0, start_frame=0.0):
+        speed = float(speed)
+        start_frame = float(start_frame)
+        if not _finite(speed):
+            raise ValueError("speed must be finite")
+        if not _finite(start_frame):
+            raise ValueError("start_frame must be finite")
+        inst = self._motion_inst(motion)
+        loop = bool(loop)
+        if loop:
+            start_frame = motion._resolve(start_frame, True)
+        if inst.rest:
+            by = self._parts(inst)
+            for i, m in inst.rest.items():
+                for n in by.get(i, ()):
+                    n.transform = m
+        self._apply_motion(inst, motion, start_frame, loop)
+        p = [motion, start_frame, loop, speed]
+        self._player = None if _finished(p) else p
 
     def stop_motion(self):
-        pass
+        self._player = None
+
+    # Advance motion players: pre-order, skipping inactive subtrees.
+    def _play_motions(self):
+        p = self._parent
+        if p is not None and not p._eff("active"):
+            return
+        stack = [self]
+        while stack:
+            n = stack.pop()
+            if not n.active:
+                continue
+            pl = n._player
+            if pl is not None and n._mi is not None:
+                motion = pl[0]
+                pl[1] = motion._resolve(pl[1] + pl[3], pl[2])
+                n._apply_motion(n._mi, motion, pl[1], pl[2])
+                if _finished(pl):
+                    n._player = None
+            for c in reversed(n._children):
+                stack.append(c)
 
     # -- hooks --
     def on_update(self):
@@ -781,6 +1004,7 @@ class Node:
         for n in self._walk([]):
             if n._in_subtree(self) and n._eff("active"):
                 n.on_update()
+        self._play_motions()
         dead = []
         self._collect_dead(dead)
         for n in dead:
@@ -829,6 +1053,10 @@ class Node:
                 sh = n.effective_shading
                 _c.node(op, sh._h if sh is not None else -1)
                 n.on_draw()
+                d = n._dp
+                if d is not None:
+                    col, img = _col_img(d[1])
+                    _c.prim(n._w(), d[0]._h, col, img, d[2])
         finally:
             _c.end()
             for n in self._walk([]):
