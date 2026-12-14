@@ -87,6 +87,8 @@ rust-std-espidf-stat.patch   Rust nightly の std を直した 5 か所
 
 ## 書き込み（Mac）
 
+> **注意（無保証・自己責任）**：書き込むと、Tab5 のフラッシュの中身（工場出荷のデモなど）は先頭から書き換わり、元のファームは消えます。途中で USB が抜けるなどして失敗すると、起動しなくなることがあります。そのときはダウンロードモードにして書き込み直すか、M5Burner などで M5Stack の公式ファームを書き戻してください。非公式のファームで、M5Stack や Pyxel の公式のものではありません。
+
 ```sh
 pip3 install esptool              # または brew install esptool（v5 系）
 ls /dev/cu.usbmodem*              # Tab5 を USB-C でつないだポートを確認
